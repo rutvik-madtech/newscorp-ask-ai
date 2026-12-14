@@ -352,14 +352,19 @@ Changes to the FAST frontend:
 - **Stream parser** `anthropic` for the event table in section 6, registered for the
   `anthropic-` pattern prefix; the Stop button works for this pattern.
 - **Sidebar.** New chat, chats grouped by date (Today, Yesterday, Previous 7 days,
-  Older), rename and delete from each item's menu, collapsible on mobile. FAST ships
-  an unused `ChatSidebar` component; it is wired up here.
+  Previous 30 days, Older), rename and delete from each item's menu, more chats on
+  request, a slide-out panel on phones. FAST's unused `ChatSidebar` component is
+  rewritten for this.
+- **Chat links.** The open chat is named in the URL (`?chat=<id>`), so a reload,
+  Back and Forward, or a bookmark reopen it. Other users get "That chat no longer
+  exists", because the sessions API only serves the owner's chats.
 - **Reopening a chat.** Loads `GET /sessions/{id}`, renders the messages with their
   sources and continues with the same session id.
 - **Answers.** Markdown, `[n]` markers rendered as superscript links to a numbered
   source list (title, link for http(s) sources, URI and snippet for S3 sources).
-- **Status.** "Searching the knowledge base for ..." chips, an optional collapsible
-  reasoning summary, a notice when the fallback model answered.
+- **Status.** A "Searching the knowledge base for ..." line for each search, which
+  expands to the documents found; an optional collapsible reasoning summary; a
+  notice when the fallback model answered.
 - **Config.** The sessions routes live on the REST API whose URL `deploy-frontend.py`
   already writes to `aws-exports.json` (`feedbackApiUrl`), so the deploy script is
   unchanged; the app title defaults to "Ask AI".
@@ -406,8 +411,8 @@ Changes to the FAST frontend:
 | 0. Scaffold | Import FAST v0.4.2, CDK only (Terraform removed) | Done |
 | 1. Agent | `patterns/anthropic-kb-agent/`: settings, Bedrock client with refusal fallback, KB tool, streaming tool loop with citations, memory (history, long-term, persistence), session metadata, cancel, Dockerfile; unit tests with Bedrock and AWS mocked | Done |
 | 2. Infrastructure | Config and validation, memory strategies, IAM, sessions table, sessions Lambda and routes, runtime environment; `tsc`, `cdk synth`, assertion tests (synth runs without AWS credentials) | Done |
-| 3. UI | Stream parser, sessions service, sidebar, history, citations and sources, status, stop; type check, lint, unit tests, production build | In progress |
-| 4. Docs | README, deployment steps, configuration reference | Planned |
+| 3. UI | Stream parser, sessions service, sidebar, history, citations and sources, status, stop; type check, lint, unit tests, production build, and a browser check with every AWS response mocked | Done |
+| 4. Docs | README: what Ask AI is, configuration, deploying with your own credentials, tests, known limits | Done |
 | 5. Deploy and verify (you) | Deploy in your account and run the checks below | After handoff |
 
 Testing during development runs locally with every AWS credential removed from the

@@ -1,199 +1,213 @@
-# Fullstack AgentCore Solution Template (FAST)
+# Ask AI
 
-_Author's note: for the official name for this solution is the "Fullstack Solution Template for Agentcore" but it is referred to throughout this code base as FAST for convenience._
+Ask AI is a chat assistant that answers questions from your existing Amazon Bedrock
+Knowledge Base. Answers cite their sources. Each chat keeps its history, users can
+reopen past chats, and preferences carry over to new chats. It runs **Claude Sonnet
+5.5** through Claude in Amazon Bedrock, on Amazon Bedrock AgentCore, with a React web
+app.
 
-The Fullstack AgentCore Solution Template (FAST) is a starter project repository that enables users (delivery scientists and engineers) to quickly deploy a secured, web-accessible React frontend connected to an AgentCore backend. Its purpose is to accelerate building full stack applications on AgentCore from weeks to days by handling the undifferentiated heavy lifting of infrastructure setup and to enable vibe-coding style development on top. The only central dependency of FAST is AgentCore. It is agnostic to agent SDK (Strands, LangGraph, etc) and to coding assistant platforms (Q, Kiro, Cline, Claude Code, etc).
+It is built on the [Fullstack AgentCore Solution Template (FAST)](https://github.com/awslabs/fullstack-solution-template-for-agentcore)
+v0.4.2. The design, data model and the path of one chat turn are in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-FAST is designed with security and vibe-codability as primary tenets. Best practices and knowledge from experts are codified in _documentation_ in this repository rather than in _code_. By including this documentation in an AI coding assistant's context, or by instructing the AI coding assistant to leverage best practices and code snippets found in the documentation, delivery scientists and developers can quickly vibe-build AgentCore applications for any use case. AI coding assistants can be used to fully customize the frontend and the infrastructure, enabling scientists to focus the areas where their knowledge is most impactful: the actual prompt engineering and GenAI implementation details.
+## What users get
 
-With FAST as a starting point and development framework, delivery scientists and engineers will accelerate their development process and deliver production quality AgentCore code following architecture and security best practices without having to learn any frontend or infrastructure code.
+- **Answers from the knowledge base**, with numbered citations and a source list (title,
+  link or S3 URI, and the cited passage).
+- **Conversations.** Follow-up questions use the earlier turns of the chat.
+- **Chat history.** Past chats are listed by date. Users can reopen a chat and continue
+  it, rename it or delete it. Each chat has its own link (`?chat=<id>`).
+- **Memory across chats.** AgentCore Memory extracts facts, preferences and chat
+  summaries in the background, and the agent uses them in later chats.
+- **Live streaming.** The answer streams as it is written, with each knowledge base
+  search and an optional reasoning summary. Stop ends an answer and keeps what was
+  shown.
+- **Private to each user.** Users sign in with Amazon Cognito, and each user sees only
+  their own chats and memory.
 
-## FAST Baseline System
+## How it works
 
-FAST comes deployable out-of-the-box with a fully functioning, full-stack application. This application represents starts as a basic multi-turn chat agent where the backend agent has access to tools. **Do not let this deter you, even if your use case is entirely different! If your application requires AgentCore, customizing FAST to any use case is extremely straightforward. That is the intended use of FAST!**
+```
+Browser: React app on Amplify Hosting
+ ├─ sign in ─────────────────► Amazon Cognito
+ ├─ ask, streamed reply ─────► AgentCore Runtime: patterns/anthropic-kb-agent
+ │                               ├─ Claude Sonnet 5.5 (Claude in Amazon Bedrock)
+ │                               ├─ your Bedrock Knowledge Base (Retrieve)
+ │                               ├─ AgentCore Memory (chat turns, long-term memory)
+ │                               └─ DynamoDB sessions table (chat list)
+ └─ chat list and history ───► API Gateway ─► sessions Lambda ─► DynamoDB, AgentCore Memory
+```
 
-The application is intentionally kept very, very simple to allow developers to easily build up whatever they want on top of the baseline. The tools shipped out of the box include:
+The browser holds no AWS credentials. It sends the user's Cognito token, and the
+agent calls AWS with its runtime IAM role.
 
-1. **Gateway Tools** - Lambda-based tools behind AgentCore Gateway with authentication:
-   - Text analysis tool (counts words and letter frequency)
-   
-2. **Code Interpreter** - Direct integration with Amazon Bedrock AgentCore Code Interpreter:
-   - Secure Python code execution in isolated sandbox
-   - Session management with state persistence
-   - Pre-built runtime with common libraries
+## Repository layout
 
-Try asking the agent to analyze text or execute Python code to see these tools in action.
+| Path | Contents |
+|---|---|
+| `patterns/anthropic-kb-agent/` | The agent: Claude client with refusal fallback, knowledge base search tool, streaming tool loop, memory, chat titles |
+| `infra-cdk/` | CDK app: Cognito, AgentCore Runtime and Memory, sessions table, API Gateway, Lambdas, Amplify Hosting. `config.yaml` is the file you edit |
+| `infra-cdk/lambdas/sessions/` | Sessions API: list, read, rename and delete chats |
+| `frontend/` | React app: chat, chat list, citations and sources |
+| `scripts/deploy-frontend.py` | Builds the React app and publishes it to Amplify Hosting |
+| `tests/unit/` | Python unit tests for the agent and the sessions Lambda |
+| `docs/` | `ARCHITECTURE.md` describes Ask AI; the other guides come from FAST |
 
+The other `patterns/` folders and the AgentCore Gateway come from FAST. Ask AI does
+not use them. They are kept as a starting point for adding tools later.
 
-## FAST User Setup
+## Before you deploy
 
-If you are a delivery scientist or engineer who wants to use FAST to build a full stack application, this is the section for you.
+1. **A Bedrock Knowledge Base** in the AWS account you deploy to. It can be in a
+   different region from the stack.
+2. **Model access.** In the Amazon Bedrock console, in the region you deploy to,
+   enable Claude Sonnet 5.5. Also enable Claude Sonnet 5, which is the refusal
+   fallback (see [Known limits](#known-limits)).
+3. **Tools.** Node.js 20+, AWS CLI v2, AWS CDK CLI (`npm install -g aws-cdk`),
+   Python 3.11+, and Docker or Finch running.
+4. **Your own AWS credentials**, preferably short-lived: IAM Identity Center, or a
+   role that requires MFA.
 
-FAST is designed to be forked and deployed out of the box with a security-approved baseline system working. Your task will be to customize it to create your own full stack application to do (literally) anything on AgentCore.
+## Configure
 
-Deploying the full stack out-of-the-box FAST baseline system is only a few cdk commands once you have forked the repo, namely: 
+Edit `infra-cdk/config.yaml`:
+
+```yaml
+stack_name_base: ask-ai
+admin_user_email: you@example.com   # optional: Cognito emails this address a temporary password
+
+knowledge_base:
+  id: ABCDE12345     # required: Bedrock console > Knowledge Bases
+  region: ""         # empty means the stack's region
+  description: "HR policies and benefits for employees"   # tells Claude what the KB holds
+```
+
+Until `knowledge_base.id` is set, the deploy stops with `knowledge_base.id is required
+for the anthropic-kb-agent pattern`. The remaining settings have working defaults:
+the model and its fallback, effort, history length, chat expiry and long-term
+memory. The comments in `config.yaml` and section 7 of
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explain them.
+
+## Deploy
+
+Run these commands on your own machine. First sign in, then check which account you
+are in:
+
+```bash
+aws sso login --profile <your-profile>   # IAM Identity Center only
+export AWS_PROFILE=<your-profile>
+aws sts get-caller-identity              # confirm the account before deploying
+```
+
+If your profile assumes a role that requires MFA, export temporary credentials to
+the shell so every tool uses them. The AWS CLI prompts for the MFA code:
+
+```bash
+eval "$(aws configure export-credentials --profile <your-profile> --format env)"
+```
+
+Deploy the back end, then the web app:
 
 ```bash
 cd infra-cdk
 npm install
-cdk bootstrap # Once ever
+cdk bootstrap   # once per account and region
 cdk deploy
 cd ..
 python scripts/deploy-frontend.py
 ```
 
-See the [deployment guide](docs/DEPLOYMENT.md) for detailed instructions on how to deploy FAST into an AWS account.
+`deploy-frontend.py` prints the app URL at the end. If `admin_user_email` is set, sign
+in with the temporary password Cognito emails to that address. Otherwise create a
+user in the Cognito console, in the user pool named `<stack_name_base>-user-pool`.
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers more: prerequisites, VPC mode,
+deploying through CodeBuild without local tools, updates and troubleshooting.
 
-> **Terraform alternative:** FAST also supports Terraform for infrastructure deployment. See [`infra-terraform/README.md`](infra-terraform/README.md) for the Terraform deployment guide. We recommend choosing one infrastructure tool and deleting the other directory (`infra-cdk/` or `infra-terraform/`) from your fork to keep things clean.
+After deploying, run the checks in section 10 of
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
-What comes next? That's up to you, the developer. With your requirements in mind, open up your coding assistant, describe what you'd like to do, and begin. The steering docs in this repository help guide coding assistants with best practices, and encourage them to always refer to the documentation built-in to the repository to make sure you end up building something great.
+- an answer with sources
+- a follow-up question
+- reopening, renaming and deleting a chat
+- a preference remembered in a new chat
+- Stop during an answer
+- a second user who cannot see the first user's chats
 
-## Architecture
+`cdk destroy` in `infra-cdk/` removes the stack. That deletes every user's chats and
+memory. Your knowledge base is not part of the stack, so it is not affected.
 
-![Architecture Diagram](docs/architecture-diagram/FAST-architecture-20260403.png)
+## Develop and test
 
-The out-of-the-box architecture is shown above. The diagram illustrates the authentication flows across the stack:
-1. User login to the frontend (Cognito User Pool — Authorization Code grant): The user authenticates with Cognito via the web application hosted on AWS Amplify. Cognito issues a JWT access token for the session.
-2. Frontend to AgentCore Runtime (Cognito User Pool JWT validation): The frontend passes the user's JWT in the Authorization header. The Runtime validates the token against the Cognito User Pool.
-3. AgentCore Runtime to AgentCore Gateway (OAuth2 Client Credentials / M2M): The Runtime authenticates using the OAuth2 Client Credentials grant with user identity propagated into the M2M token via the Cognito V3 Pre-Token Lambda. The Gateway evaluates Cedar policies against the user's claims to enforce fine-grained access control.
-4. Frontend to API Gateway (Cognito User Pool JWT validation): API requests are authenticated using a Cognito User Pools Authorizer with the same user JWT from Flow 1.
+The tests make no AWS calls: Claude replies and AWS responses are stubbed. To be
+sure nothing can reach an AWS account, run them in a shell that has no AWS
+credentials, and `exit` it when you are done:
 
-### Tech Stack
-
-- **Frontend**: React with TypeScript, Vite, Tailwind CSS, and shadcn components - infinitely flexible and ready for coding assistants
-- **Agent Providers**: Multiple agent providers supported (Strands, LangGraph, etc.) running within AgentCore Runtime
-- **Authentication**: AWS Cognito User Pool with OAuth support for easy swapping out Cognito
-- **Infrastructure**: CDK deployment with Amplify Hosting for frontend and AgentCore backend ([Terraform also supported](infra-terraform/README.md))
-
-## Project Structure
-
-```
-fullstack-agentcore-solution-template/
-├── .amazonq/               # Amazon Q assistant rules
-├── .github/                # GitHub Actions workflows
-│   └── workflows/
-├── docker/                 # Docker development environment
-│   ├── docker-compose.yml  # Local development stack
-│   └── Dockerfile.frontend.dev # Frontend development container
-├── frontend/               # React frontend application
-│   ├── src/
-│   │   ├── app/            # Application pages
-│   │   ├── components/     # React components (shadcn/ui)
-│   │   ├── hooks/          # Custom React hooks
-│   │   ├── lib/            # Utility libraries
-│   │   │   └── agentcore-client/ # AgentCore streaming client
-│   │   ├── routes/         # React Router routes
-│   │   ├── services/       # API service layers
-│   │   ├── styles/         # Global styles
-│   │   ├── test/           # Frontend tests
-│   │   └── types/          # TypeScript type definitions
-│   ├── public/             # Static assets
-│   ├── components.json     # shadcn/ui configuration
-│   ├── vite.config.ts      # Vite configuration
-│   └── package.json
-├── infra-cdk/              # CDK infrastructure code
-│   ├── lib/                # CDK stack definitions
-│   │   ├── utils/          # Shared CDK utilities
-│   │   ├── amplify-hosting-stack.ts
-│   │   ├── backend-stack.ts
-│   │   ├── cognito-stack.ts
-│   │   └── fast-main-stack.ts
-│   ├── bin/                # CDK app entry point
-│   ├── lambdas/            # Lambda function code
-│   │   ├── cedar-policy/    # Cedar Policy Engine lifecycle
-│   │   ├── oauth2-provider/ # OAuth2 Credential Provider lifecycle
-│   │   ├── pretoken-v3/     # Cognito V3 Pre-Token Generation Lambda
-│   │   ├── feedback/       # Feedback API handler
-│   │   └── zip-packager/   # Runtime ZIP packager
-│   └── config.yaml         # Deployment configuration
-├── infra-terraform/        # Terraform infrastructure (alternative to CDK)
-│   ├── modules/            # Terraform modules
-│   │   ├── amplify-hosting/ # Amplify Hosting module
-│   │   ├── cognito/        # Cognito User Pool module
-│   │   └── backend/        # Backend resources module
-│   ├── scripts/            # Terraform-specific deployment scripts
-│   ├── lambdas/            # Terraform-specific Lambda code
-│   ├── terraform.tfvars.example # Example variable file
-│   └── README.md           # Terraform deployment guide
-├── patterns/               # Agent pattern implementations
-│   ├── strands-single-agent/ # Basic strands agent pattern
-│   │   ├── basic_agent.py  # Agent implementation
-│   │   ├── strands_code_interpreter.py # Code Interpreter wrapper
-│   │   ├── requirements.txt # Agent dependencies
-│   │   └── Dockerfile      # Container configuration
-│   ├── langgraph-single-agent/ # LangGraph agent pattern
-│   │   ├── langgraph_agent.py # Agent implementation
-│   │   ├── requirements.txt # Agent dependencies
-│   │   └── Dockerfile      # Container configuration
-│   └── utils/              # Shared agent utilities
-│       ├── auth.py         # Authentication helpers
-│       └── ssm.py          # SSM parameter helpers
-├── tools/                  # Reusable tools (framework-agnostic)
-│   └── code_interpreter/   # AgentCore Code Interpreter integration
-│       └── code_interpreter_tools.py # Core implementation
-├── gateway/                # Gateway utilities and tools
-│   ├── policies/           # Cedar policy definitions
-│   │   └── policy.cedar    # Department-based access control policy
-│   └── tools/              # Gateway tool implementations
-│       └── sample_tool/    # Example Gateway tool
-├── scripts/                # Deployment and utility scripts
-│   ├── deploy-frontend.py  # Cross-platform frontend deployment
-│   └── utils.py            # Shared script utilities
-├── test-scripts/           # Testing scripts
-│   ├── test-agent.py       # Agent testing
-│   ├── test-feedback-api.py # Feedback API testing
-│   ├── test-gateway.py     # Gateway testing
-│   └── test-memory.py      # Memory testing
-├── tests/                  # Test suite
-│   ├── unit/               # Unit tests
-│   ├── integration/        # Integration tests
-│   └── conftest.py         # Pytest configuration
-├── docs/                   # Documentation source files
-│   ├── architecture-diagram/ # Architecture diagrams
-│   ├── DEPLOYMENT.md       # Deployment guide
-│   ├── LOCAL_DEVELOPMENT.md # Local development guide
-│   ├── AGENT_CONFIGURATION.md # Agent setup guide
-│   ├── MEMORY_INTEGRATION.md # Memory integration guide
-│   ├── GATEWAY.md          # Gateway integration guide
-│   ├── GATEWAY_INTERCEPTORS.md # Gateway interceptors: custom authz, transformation & dynamic access control
-│   ├── IDENTITY_POLICY.md  # Identity propagation & Cedar policy guide
-│   ├── CEDAR_POLICY_GUIDE.md # Cedar policy syntax, capabilities & reference
-│   ├── REPLACING_COGNITO.md # Identity provider swap & Gateway interceptors guide
-│   ├── RUNTIME_GATEWAY_AUTH.md # M2M authentication workflow
-│   ├── SESSION_MANAGEMENT.md # Session persistence & resumption guide
-│   ├── CONTEXT_MANAGEMENT.md # Context window management guide
-│   ├── STREAMING.md        # Streaming implementation guide
-│   ├── TOOL_AC_CODE_INTERPRETER.md # Code Interpreter guide
-│   ├── OBSERVABILITY.md    # Observability overview (telemetry & logging)
-│   ├── AGENTCORE_TELEMETRY.md # AgentCore telemetry enablement guide
-│   ├── BEDROCK_MODEL_INVOCATION_LOGGING.md # Bedrock model invocation logging guide
-│   └── VERSION_BUMP_PLAYBOOK.md # Version management
-├── .mkdocs/                # MkDocs build configuration
-│   ├── mkdocs.yml          # MkDocs configuration
-│   ├── requirements.txt    # Documentation dependencies
-│   └── Makefile            # Build and deployment commands
-├── vibe-context/           # AI coding assistant context and rules
-│   ├── AGENTS.md           # Rules for AI assistants
-│   ├── coding-conventions.md # Code style guidelines
-│   └── development-best-practices.md # Development guidelines
-├── .kiro/                  # Kiro CLI configuration
-├── CHANGELOG.md            # Version history
-├── Makefile                # Project-level build commands
-└── README.md
+```bash
+env -u AWS_PROFILE -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+  -u AWS_REGION -u AWS_DEFAULT_REGION AWS_CONFIG_FILE=/dev/null \
+  AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true bash
 ```
 
-## DeepWiki
-Have a question about how FAST works? Consider asking DeepWiki!
+Run each block below from the repository root.
 
+Agent and sessions Lambda (Python):
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/awslabs/fullstack-solution-template-for-agentcore)
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r patterns/anthropic-kb-agent/requirements.txt aws-lambda-powertools pytest ruff
+python -m pytest tests/unit/test_kb_agent_units.py tests/unit/test_kb_agent_conversation.py \
+  tests/unit/test_kb_agent_entrypoint.py tests/unit/test_sessions_lambda.py
+ruff check patterns/anthropic-kb-agent infra-cdk/lambdas/sessions tests/unit
+ruff format --check patterns/anthropic-kb-agent infra-cdk/lambdas/sessions tests/unit
+```
+
+Infrastructure (CDK). The assertion tests synthesize the whole stack without
+credentials:
+
+```bash
+cd infra-cdk
+npm ci
+npx tsc --noEmit
+npx jest
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm ci
+npm test
+npm run lint
+npm run build
+```
+
+To run the web app on your machine against a deployed stack, see
+[docs/LOCAL_DEVELOPMENT.md](docs/LOCAL_DEVELOPMENT.md).
+
+## Known limits
+
+- **Refusal fallback.** If Claude Sonnet 5.5 declines a request, the agent retries it
+  on Claude Sonnet 5, and the answer is marked as coming from the fallback model. Set
+  `model.refusal_fallback_id: ""` to turn this off.
+- **Broad model permission.** The runtime role is granted
+  `bedrock-mantle:CreateInference` on `*`. Scope it down once you have confirmed the
+  resource ARN format.
+- **Same account.** The knowledge base must be in the same AWS account as the stack.
+- **No document downloads.** Sources stored in S3 show their URI and passage, not a
+  download link.
+- **Memory costs.** Long-term memory is billed by AgentCore Memory for each stored
+  record and each retrieval (see `config.yaml`). Set
+  `backend.use_long_term_memory: false` to turn it off.
 
 ## Security
 
-Note: this asset represents a proof-of-value for the services included and is not intended as a production-ready solution. You must determine how the AWS Shared Responsibility applies to their specific use case and implement the needed controls to achieve their desired security outcomes. AWS offers a broad set of security tools and configurations to enable our customers.
-
-Ultimately it is your responsibility as the developer of a full stack application to ensure all of its aspects are secure. We provide security best practices in repository documentation and provide a secure baseline but Amazon holds no responsibility for the security of applications built from this tool.
+This project is a starting point, not a production-ready solution. You are
+responsible for deciding how the AWS Shared Responsibility Model applies to your use
+and for adding the controls you need. Section 9 of
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the security design: how users
+are isolated, how prompt injection from documents is handled, and what is logged.
 
 ## License
 
-This project is licensed under the Apache-2.0 License.
+Apache-2.0. Built on FAST by Amazon Web Services; see [NOTICE](NOTICE) and
+[LICENSE](LICENSE).
