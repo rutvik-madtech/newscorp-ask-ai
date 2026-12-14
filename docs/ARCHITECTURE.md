@@ -224,7 +224,7 @@ user, not to one chat).
 }
 ```
 
-Events expire after 30 days by default (`memory.event_expiry_days`).
+Events expire after 30 days by default (`backend.memory_expiry_days`).
 
 **AgentCore Memory, long-term**
 
@@ -245,7 +245,8 @@ Events expire after 30 days by default (`memory.event_expiry_days`).
 | `turnCount` | N | Incremented per turn |
 | `expiresAt` | N | TTL, aligned with memory event expiry so the list never shows chats whose history is gone |
 
-Index `byUpdatedAt` (partition `userId`, sort `updatedAt`) serves the sidebar.
+The local secondary index `byUpdatedAt` (partition `userId`, sort `updatedAt`) serves
+the sidebar, newest first.
 
 ## 6. Interfaces
 
@@ -266,18 +267,19 @@ Index `byUpdatedAt` (partition `userId`, sort `updatedAt`) serves the sidebar.
 | `tool_result` | `id`, `resultCount`, `isError` | Mark the search as done |
 | `sources` | `sources[]` (`n`, `title`, `uri`, `snippet`) | Source list under the answer; markers link to it |
 | `fallback` | `fromModel`, `toModel` | Small notice that another model finished the answer |
-| `session_title` | `title` | Update the sidebar entry |
-| `done` | `stopReason`, `model`, `usage` | End of turn |
+| `session_title` | `sessionId`, `title` | Update the sidebar entry |
+| `done` | `status`, `stopReason`, `model`, `usage` | End of turn |
 | `error` | `message` | Error bubble |
+| `cancelled` | `cancelled` | Reply to a Stop request |
 
 **Sessions API** (`Authorization: <Cognito ID token>`)
 
 | Method and path | Response |
 |---|---|
-| `GET /sessions?limit=&nextToken=` | `{"sessions": [...], "nextToken": ...}` |
-| `GET /sessions/{sessionId}` | `{"session": {...}, "messages": [{"role", "content", "sources", "status", "timestamp"}]}` |
+| `GET /sessions?limit=&nextToken=` | `{"sessions": [{"sessionId", "title", "createdAt", "updatedAt", "turnCount"}], "nextToken": ...}` |
+| `GET /sessions/{sessionId}` | `{"session": {...}, "turns": [{"turnId", "question", "answer", "sources", "status", "createdAt"}]}` |
 | `PATCH /sessions/{sessionId}` | Body `{"title": "..."}`, returns the session |
-| `DELETE /sessions/{sessionId}` | `204` |
+| `DELETE /sessions/{sessionId}` | `{"deleted": true, "sessionId": "..."}` |
 
 ## 7. Infrastructure (CDK)
 
@@ -300,19 +302,19 @@ Changes to the FAST stack:
 
 | Area | Change |
 |---|---|
-| `config.yaml` / `ConfigManager` | New `knowledge_base` and `model` sections; pattern `anthropic-kb-agent`; long-term memory on by default; validation of KB id, effort and limits |
-| AgentCore Memory | Add user-preference and summary strategies next to the semantic one; expiry configurable |
-| Runtime environment | `KB_ID`, `KB_REGION`, `KB_NUMBER_OF_RESULTS`, `KB_SEARCH_TYPE`, `KB_DESCRIPTION`, `MODEL_ID`, `FALLBACK_MODEL_ID`, `MODEL_EFFORT`, `MODEL_MAX_TOKENS`, `SHOW_THINKING`, `HISTORY_TURNS`, `MAX_TOOL_ROUNDS`, `SESSIONS_TABLE_NAME`, memory settings |
-| Runtime role | `bedrock-mantle:CreateInference`; `bedrock:Retrieve` on the KB ARN only; memory `RetrieveMemoryRecords`; DynamoDB item access on the sessions table |
-| Sessions | DynamoDB table with TTL and `byUpdatedAt` index; sessions Lambda; `/sessions` routes on the existing REST API |
-| API Gateway | FAST turns on stage caching for 5 minutes. The cache key does not include the caller, so cached `GET /sessions` responses could be served to another user. Caching is turned off for the session routes. CORS allows GET, PATCH and DELETE. |
+| `config.yaml` / `ConfigManager` | New `knowledge_base` and `model` sections; pattern `anthropic-kb-agent`; long-term memory on by default; validation of KB id, region, effort and limits. `cdk synth` and `cdk deploy` stop with a clear error until `knowledge_base.id` is set |
+| AgentCore Memory | Add user-preference and summary strategies next to the semantic one (when `use_long_term_memory` is true); event expiry from `memory_expiry_days` |
+| Runtime environment | `KB_ID`, `KB_REGION`, `KB_NUMBER_OF_RESULTS`, `KB_SEARCH_TYPE`, `KB_DESCRIPTION`, `MODEL_ID`, `FALLBACK_MODEL_ID`, `MODEL_EFFORT`, `MODEL_MAX_TOKENS`, `SHOW_THINKING`, `HISTORY_TURNS`, `MAX_TOOL_ROUNDS`, `SESSIONS_TABLE_NAME`, `SESSION_TTL_DAYS`, memory settings. A turned-off fallback is passed as `FALLBACK_MODEL_ID=none` |
+| Runtime role | `bedrock-mantle:CreateInference`; `bedrock:Retrieve` on the KB ARN only; memory `RetrieveMemoryRecords`; DynamoDB `UpdateItem` on the sessions table |
+| Sessions | DynamoDB table with TTL, point-in-time recovery and the `byUpdatedAt` local index; sessions Lambda (Python 3.13, ARM64, Powertools); `/sessions` routes on the existing REST API with the Cognito authorizer |
+| API Gateway | FAST turns on stage caching for 5 minutes. The cache key does not include the caller, so cached `GET /sessions` responses could be served to another user. Caching is turned off for the session routes. CORS allows GET, PATCH and DELETE, and 4xx/5xx gateway responses (for example an expired token) carry CORS headers so the browser can read them. |
 | Outputs | `SessionsTableName`; the frontend uses the existing API URL output |
 
 IAM summary:
 
 | Principal | Permissions |
 |---|---|
-| Agent runtime role | `bedrock-mantle:CreateInference` (resource `*` until the Bedrock resource ARN format is confirmed), `bedrock:Retrieve` on `knowledge-base/<id>`, memory `CreateEvent`, `ListEvents`, `GetEvent`, `RetrieveMemoryRecords` on the memory ARN, DynamoDB `GetItem`, `PutItem`, `UpdateItem` on the sessions table, plus the FAST defaults (ECR, logs, X-Ray, metrics, workload identity) |
+| Agent runtime role | `bedrock-mantle:CreateInference` (resource `*` until the Bedrock resource ARN format is confirmed), `bedrock:Retrieve` on `knowledge-base/<id>`, memory `CreateEvent`, `ListEvents`, `GetEvent`, `RetrieveMemoryRecords` on the memory ARN, DynamoDB `UpdateItem` on the sessions table, plus the FAST defaults (ECR, logs, X-Ray, metrics, workload identity) |
 | Sessions Lambda role | DynamoDB `Query`, `GetItem`, `UpdateItem`, `DeleteItem` on the table and index; memory `ListEvents`, `DeleteEvent`, `ListMemoryRecords`, `BatchDeleteMemoryRecords` on the memory ARN |
 
 ### Configuration you will set
@@ -330,7 +332,7 @@ knowledge_base:
 
 model:
   id: anthropic.claude-sonnet-5-5
-  refusal_fallback_id: anthropic.claude-sonnet-5   # empty string turns fallback off
+  refusal_fallback_id: anthropic.claude-sonnet-5   # "" turns the fallback off
   effort: medium         # low, medium, high, xhigh, max
   max_tokens: 16000
   show_thinking: true
@@ -340,6 +342,7 @@ backend:
   use_long_term_memory: true
   history_turns: 20
   max_tool_rounds: 6
+  memory_expiry_days: 30   # chat history and the chat list expire together
 ```
 
 ## 8. UI (React)
@@ -357,8 +360,9 @@ Changes to the FAST frontend:
   source list (title, link for http(s) sources, URI and snippet for S3 sources).
 - **Status.** "Searching the knowledge base for ..." chips, an optional collapsible
   reasoning summary, a notice when the fallback model answered.
-- **Config.** `deploy-frontend.py` writes `apiBaseUrl` into `aws-exports.json`; the
-  app title defaults to "Ask AI".
+- **Config.** The sessions routes live on the REST API whose URL `deploy-frontend.py`
+  already writes to `aws-exports.json` (`feedbackApiUrl`), so the deploy script is
+  unchanged; the app title defaults to "Ask AI".
 
 ## 9. Security and operations
 
@@ -400,9 +404,9 @@ Changes to the FAST frontend:
 | Phase | Work | Status |
 |---|---|---|
 | 0. Scaffold | Import FAST v0.4.2, CDK only (Terraform removed) | Done |
-| 1. Agent | `patterns/anthropic-kb-agent/`: settings, Bedrock client with refusal fallback, KB tool, streaming tool loop with citations, memory (history, long-term, persistence), session metadata, cancel, Dockerfile; unit tests with Bedrock and AWS mocked | In progress |
-| 2. Infrastructure | Config and validation, memory strategies, IAM, sessions table, sessions Lambda and routes, runtime environment; `tsc`, `cdk synth`, assertion tests (synth runs without AWS credentials) | Planned |
-| 3. UI | Stream parser, sessions service, sidebar, history, citations and sources, status, stop, `apiBaseUrl`; type check, lint, unit tests, production build | Planned |
+| 1. Agent | `patterns/anthropic-kb-agent/`: settings, Bedrock client with refusal fallback, KB tool, streaming tool loop with citations, memory (history, long-term, persistence), session metadata, cancel, Dockerfile; unit tests with Bedrock and AWS mocked | Done |
+| 2. Infrastructure | Config and validation, memory strategies, IAM, sessions table, sessions Lambda and routes, runtime environment; `tsc`, `cdk synth`, assertion tests (synth runs without AWS credentials) | Done |
+| 3. UI | Stream parser, sessions service, sidebar, history, citations and sources, status, stop; type check, lint, unit tests, production build | In progress |
 | 4. Docs | README, deployment steps, configuration reference | Planned |
 | 5. Deploy and verify (you) | Deploy in your account and run the checks below | After handoff |
 

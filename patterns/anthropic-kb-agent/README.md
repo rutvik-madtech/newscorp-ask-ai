@@ -88,7 +88,7 @@ The CDK stack sets these on the runtime from `infra-cdk/config.yaml`.
 | `KB_SEARCH_TYPE` | empty | `HYBRID`, `SEMANTIC`, or empty for the KB default |
 | `KB_DESCRIPTION` | empty | One line on what the KB holds, for the system prompt |
 | `MODEL_ID` | `anthropic.claude-sonnet-5-5` | Claude model |
-| `FALLBACK_MODEL_ID` | `anthropic.claude-sonnet-5` | Refusal fallback; empty turns it off |
+| `FALLBACK_MODEL_ID` | `anthropic.claude-sonnet-5` | Refusal fallback; `none` or empty turns it off |
 | `MODEL_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
 | `MODEL_MAX_TOKENS` | `16000` | Output limit per model call |
 | `SHOW_THINKING` | `true` | Stream reasoning summaries to the UI |

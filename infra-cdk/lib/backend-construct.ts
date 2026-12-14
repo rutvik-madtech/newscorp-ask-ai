@@ -19,6 +19,14 @@ import { AgentCoreRole } from "./utils/agentcore-role"
 import * as path from "path"
 import * as fs from "fs"
 
+const SESSIONS_INDEX_NAME = "byUpdatedAt"
+
+interface RestApiHandles {
+  api: apigateway.RestApi
+  authorizer: apigateway.CognitoUserPoolsAuthorizer
+  requestValidator: apigateway.RequestValidator
+}
+
 export interface BackendConstructProps {
   config: AppConfig
   userPoolId: string
@@ -34,6 +42,8 @@ export class BackendConstruct extends Construct {
   public feedbackApiUrl: string
   public runtimeArn: string
   public memoryArn: string
+  public memoryId: string
+  public sessionsTable: dynamodb.Table
   private readonly region: string
   private readonly account: string
   private userPool: cognito.IUserPool
@@ -83,6 +93,9 @@ export class BackendConstruct extends Construct {
     // Create AgentCore Gateway (before Runtime)
     this.createAgentCoreGateway(props.config)
 
+    // Chat list for the sidebar: written by the agent, read by the sessions API
+    this.sessionsTable = this.createSessionsTable(props.config)
+
     // Create AgentCore Runtime resources
     this.createAgentCoreRuntime(props.config)
 
@@ -97,7 +110,10 @@ export class BackendConstruct extends Construct {
 
     // Create API Gateway Feedback API resources (example of best-practice API Gateway + Lambda
     // pattern)
-    this.createFeedbackApi(props.config, props.frontendUrl, feedbackTable)
+    const restApi = this.createFeedbackApi(props.config, props.frontendUrl, feedbackTable)
+
+    // Sessions API on the same REST API: list, reopen, rename and delete chats
+    this.createSessionsApi(props.config, props.frontendUrl, restApi)
   }
 
   private createAgentCoreRuntime(config: AppConfig): void {
@@ -263,20 +279,34 @@ export class BackendConstruct extends Construct {
     // Create AgentCore execution role
     const agentRole = new AgentCoreRole(this, "AgentCoreRole")
 
-    // Create memory resource with short-term memory (conversation history) as default
-    // To enable long-term strategies (summaries, preferences, facts), see docs/MEMORY_INTEGRATION.md
+    // Memory: chat history (short-term events) plus long-term strategies.
+    // Extracts and stores factual information shared by the user across sessions.
+    // Stored under /facts/{actorId} — retrieved on each turn to personalise responses.
+    const memoryStrategies: agentcore.IMemoryStrategy[] = [
+      agentcore.MemoryStrategy.usingSemantic({
+        strategyName: "FactExtractor",
+        namespaces: ["/facts/{actorId}"],
+      }),
+    ]
+    if (config.backend.use_long_term_memory) {
+      memoryStrategies.push(
+        // Stated preferences (answer style, topics of interest), per user.
+        agentcore.MemoryStrategy.usingUserPreference({
+          strategyName: "PreferenceLearner",
+          namespaces: ["/preferences/{actorId}"],
+        }),
+        // A running summary of each chat, so later chats can refer back to it.
+        agentcore.MemoryStrategy.usingSummarization({
+          strategyName: "SessionSummarizer",
+          namespaces: ["/summaries/{actorId}/{sessionId}"],
+        })
+      )
+    }
     const memory = new agentcore.Memory(this, "AgentMemory", {
       memoryName: cdk.Names.uniqueResourceName(this, { maxLength: 48 }),
-      expirationDuration: cdk.Duration.days(30),
-      description: `Short-term memory for ${config.stack_name_base} agent`,
-      memoryStrategies: [
-        // Extracts and stores factual information shared by the user across sessions.
-        // Stored under /facts/{actorId} — retrieved on each turn to personalise responses.
-        agentcore.MemoryStrategy.usingSemantic({
-          strategyName: "FactExtractor",
-          namespaces: ["/facts/{actorId}"],
-        }),
-      ],
+      expirationDuration: cdk.Duration.days(config.backend.memory_expiry_days),
+      description: `Chat history and long-term memory for ${config.stack_name_base} agent`,
+      memoryStrategies,
       executionRole: agentRole,
       tags: {
         Name: `${config.stack_name_base}_Memory`,
@@ -286,8 +316,9 @@ export class BackendConstruct extends Construct {
     const memoryId = memory.memoryId
     const memoryArn = memory.memoryArn
 
-    // Store the memory ARN for access from main stack
+    // Store the memory ARN and ID for the main stack and the sessions API
     this.memoryArn = memoryArn
+    this.memoryId = memoryId
 
     // Add memory-specific permissions to agent role
     agentRole.addToPolicy(
@@ -426,6 +457,41 @@ export class BackendConstruct extends Construct {
       )
     }
 
+    // anthropic-* patterns call Claude in Amazon Bedrock (bedrock-mantle endpoint) with the
+    // Anthropic SDK and answer from an existing Bedrock Knowledge Base.
+    const isKbAgent = pattern.startsWith("anthropic-")
+    const kbRegion = config.knowledge_base.region || stack.region
+    if (isKbAgent) {
+      if (!config.knowledge_base.id) {
+        cdk.Annotations.of(this).addError(
+          `knowledge_base.id is required for the ${pattern} pattern: set it in infra-cdk/config.yaml`
+        )
+      } else {
+        agentRole.addToPolicy(
+          new iam.PolicyStatement({
+            sid: "KnowledgeBaseRetrieve",
+            effect: iam.Effect.ALLOW,
+            actions: ["bedrock:Retrieve"],
+            resources: [
+              `arn:${stack.partition}:bedrock:${kbRegion}:${this.account}:knowledge-base/${config.knowledge_base.id}`,
+            ],
+          })
+        )
+      }
+      agentRole.addToPolicy(
+        new iam.PolicyStatement({
+          sid: "ClaudeInAmazonBedrock",
+          effect: iam.Effect.ALLOW,
+          actions: ["bedrock-mantle:CreateInference"],
+          // TODO: scope to the model ARNs (config.model.id and refusal_fallback_id) once the
+          // bedrock-mantle resource ARN format is confirmed for your account.
+          resources: ["*"],
+        })
+      )
+      // The agent creates and updates chat list entries; the sessions API does the rest.
+      this.sessionsTable.grant(agentRole, "dynamodb:UpdateItem")
+    }
+
     // Environment variables for the runtime
     const envVars: { [key: string]: string } = {
       AWS_REGION: stack.region,
@@ -447,6 +513,30 @@ export class BackendConstruct extends Construct {
       // config.yaml: mcp_registry and docs/MCP_REGISTRY_DISCOVERY.md.
       MCP_REGISTRY_DISCOVERY_ENABLED: config.backend.mcp_registry.enabled ? "true" : "false",
       MCP_REGISTRY_ID: config.backend.mcp_registry.registry_id,
+    }
+
+    if (isKbAgent) {
+      Object.assign(envVars, {
+        KB_ID: config.knowledge_base.id,
+        KB_REGION: kbRegion,
+        KB_NUMBER_OF_RESULTS: String(config.knowledge_base.number_of_results),
+        MODEL_ID: config.model.id,
+        // "none" rather than an empty value: an unset variable means "use the default fallback".
+        FALLBACK_MODEL_ID: config.model.refusal_fallback_id || "none",
+        MODEL_EFFORT: config.model.effort,
+        MODEL_MAX_TOKENS: String(config.model.max_tokens),
+        SHOW_THINKING: config.model.show_thinking ? "true" : "false",
+        HISTORY_TURNS: String(config.backend.history_turns),
+        MAX_TOOL_ROUNDS: String(config.backend.max_tool_rounds),
+        SESSIONS_TABLE_NAME: this.sessionsTable.tableName,
+        SESSION_TTL_DAYS: String(config.backend.memory_expiry_days),
+      })
+      if (config.knowledge_base.search_type) {
+        envVars["KB_SEARCH_TYPE"] = config.knowledge_base.search_type
+      }
+      if (config.knowledge_base.description) {
+        envVars["KB_DESCRIPTION"] = config.knowledge_base.description
+      }
     }
 
     // Add claude-agent-sdk specific environment variable
@@ -607,7 +697,7 @@ export class BackendConstruct extends Construct {
     config: AppConfig,
     frontendUrl: string,
     feedbackTable: dynamodb.Table
-  ): void {
+  ): RestApiHandles {
     // Create Lambda function for feedback using Python
     // ARM_64 required — matches Powertools ARM64 layer and avoids cross-platform
     const feedbackLambda = new PythonFunction(this, "FeedbackLambda", {
@@ -648,10 +738,10 @@ export class BackendConstruct extends Construct {
      */
     const api = new apigateway.RestApi(this, "FeedbackApi", {
       restApiName: `${config.stack_name_base}-api`,
-      description: "API for user feedback and future endpoints",
+      description: "API for chat sessions and user feedback",
       defaultCorsPreflightOptions: {
         allowOrigins: [frontendUrl, "http://localhost:3000"],
-        allowMethods: ["POST", "OPTIONS"],
+        allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allowHeaders: ["Content-Type", "Authorization"],
       },
       deployOptions: {
@@ -675,8 +765,29 @@ export class BackendConstruct extends Construct {
         ),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields(),
         tracingEnabled: true,
+        // The stage cache key does not include the caller, so a cached GET response could be
+        // served to another user. Per-user routes are never cached.
+        methodOptions: {
+          "/sessions/GET": { cachingEnabled: false },
+          "/sessions/{sessionId}/GET": { cachingEnabled: false },
+        },
       },
     })
+
+    // Errors raised by API Gateway itself (expired token, throttling) carry CORS headers too,
+    // so the browser app can read the status instead of seeing a network error.
+    for (const [id, type] of [
+      ["Default4xx", apigateway.ResponseType.DEFAULT_4XX],
+      ["Default5xx", apigateway.ResponseType.DEFAULT_5XX],
+    ] as const) {
+      api.addGatewayResponse(id, {
+        type,
+        responseHeaders: {
+          "Access-Control-Allow-Origin": `'${frontendUrl}'`,
+          "Access-Control-Allow-Headers": "'Content-Type,Authorization'",
+        },
+      })
+    }
 
     // Add request validator for API security
     const requestValidator = new apigateway.RequestValidator(this, "FeedbackApiRequestValidator", {
@@ -710,6 +821,124 @@ export class BackendConstruct extends Construct {
       stringValue: api.url,
       description: "Feedback API Gateway URL",
     })
+
+    return { api, authorizer, requestValidator }
+  }
+
+  // Chat list entries: one item per chat, keyed by the user's Cognito sub.
+  private createSessionsTable(config: AppConfig): dynamodb.Table {
+    const table = new dynamodb.Table(this, "SessionsTable", {
+      tableName: `${config.stack_name_base}-sessions`,
+      partitionKey: { name: "userId", type: dynamodb.AttributeType.STRING },
+      sortKey: { name: "sessionId", type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      // Refreshed on every turn; matches the memory event expiry.
+      timeToLiveAttribute: "expiresAt",
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      pointInTimeRecoverySpecification: {
+        pointInTimeRecoveryEnabled: true,
+      },
+      encryption: dynamodb.TableEncryption.AWS_MANAGED,
+    })
+
+    // Most recently active chats first, with strongly consistent reads.
+    table.addLocalSecondaryIndex({
+      indexName: SESSIONS_INDEX_NAME,
+      sortKey: { name: "updatedAt", type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    })
+
+    new cdk.CfnOutput(this, "SessionsTableName", {
+      description: "DynamoDB table of chat sessions",
+      value: table.tableName,
+    })
+    return table
+  }
+
+  /**
+   * Sessions API on the shared REST API. The caller is the Cognito ID token's sub claim.
+   *
+   *   GET    /sessions                 chats, most recently active first (?limit, ?nextToken)
+   *   GET    /sessions/{sessionId}     one chat and its turns
+   *   PATCH  /sessions/{sessionId}     rename: { "title": "..." }
+   *   DELETE /sessions/{sessionId}     delete the chat, its history and its summary
+   *
+   * Implementation: infra-cdk/lambdas/sessions/index.py
+   */
+  private createSessionsApi(config: AppConfig, frontendUrl: string, rest: RestApiHandles): void {
+    const sessionsLambda = new PythonFunction(this, "SessionsLambda", {
+      functionName: `${config.stack_name_base}-sessions`,
+      runtime: lambda.Runtime.PYTHON_3_13,
+      architecture: lambda.Architecture.ARM_64,
+      entry: path.join(__dirname, "..", "lambdas", "sessions"), // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+      handler: "handler",
+      environment: {
+        SESSIONS_TABLE_NAME: this.sessionsTable.tableName,
+        SESSIONS_INDEX_NAME: SESSIONS_INDEX_NAME,
+        MEMORY_ID: this.memoryId,
+        CORS_ALLOWED_ORIGINS: `${frontendUrl},http://localhost:3000`,
+        POWERTOOLS_SERVICE_NAME: "sessions",
+      },
+      timeout: cdk.Duration.seconds(60),
+      memorySize: 256,
+      layers: [
+        lambda.LayerVersion.fromLayerVersionArn(
+          this,
+          "SessionsPowertoolsLayer",
+          `arn:aws:lambda:${
+            cdk.Stack.of(this).region
+          }:017000801446:layer:AWSLambdaPowertoolsPythonV3-python313-arm64:18`
+        ),
+      ],
+      logGroup: new logs.LogGroup(this, "SessionsLambdaLogGroup", {
+        logGroupName: `/aws/lambda/${config.stack_name_base}-sessions`,
+        retention: logs.RetentionDays.ONE_WEEK,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
+    })
+
+    this.sessionsTable.grant(
+      sessionsLambda,
+      "dynamodb:Query",
+      "dynamodb:GetItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem"
+    )
+    sessionsLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        sid: "ChatHistoryAccess",
+        effect: iam.Effect.ALLOW,
+        actions: [
+          "bedrock-agentcore:ListEvents",
+          "bedrock-agentcore:DeleteEvent",
+          "bedrock-agentcore:ListMemoryRecords",
+          "bedrock-agentcore:BatchDeleteMemoryRecords",
+        ],
+        resources: [this.memoryArn],
+      })
+    )
+
+    const integration = new apigateway.LambdaIntegration(sessionsLambda)
+    const auth = {
+      authorizer: rest.authorizer,
+      authorizationType: apigateway.AuthorizationType.COGNITO,
+      requestValidator: rest.requestValidator,
+    }
+    const sessions = rest.api.root.addResource("sessions")
+    sessions.addMethod("GET", integration, {
+      ...auth,
+      requestParameters: {
+        "method.request.querystring.limit": false,
+        "method.request.querystring.nextToken": false,
+      },
+    })
+    const session = sessions.addResource("{sessionId}")
+    for (const method of ["GET", "PATCH", "DELETE"]) {
+      session.addMethod(method, integration, {
+        ...auth,
+        requestParameters: { "method.request.path.sessionId": true },
+      })
+    }
   }
 
   private createAgentCoreGateway(config: AppConfig): void {

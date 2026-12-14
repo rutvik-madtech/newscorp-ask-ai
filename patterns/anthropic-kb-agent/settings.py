@@ -48,6 +48,12 @@ def _float(name: str, default: float, minimum: float, maximum: float) -> float:
     return value
 
 
+def _fallback_model_id() -> str:
+    """The refusal fallback model; empty when turned off ("", "none" or "off")."""
+    value = os.environ.get("FALLBACK_MODEL_ID", DEFAULT_FALLBACK_MODEL_ID).strip()
+    return "" if value.lower() in ("", "none", "off", "disabled") else value
+
+
 @dataclass(frozen=True)
 class Settings:
     region: str
@@ -93,10 +99,7 @@ class Settings:
         return cls(
             region=region,
             model_id=_str("MODEL_ID", DEFAULT_MODEL_ID) or DEFAULT_MODEL_ID,
-            # An explicitly empty FALLBACK_MODEL_ID turns the refusal fallback off.
-            fallback_model_id=os.environ.get(
-                "FALLBACK_MODEL_ID", DEFAULT_FALLBACK_MODEL_ID
-            ).strip(),
+            fallback_model_id=_fallback_model_id(),
             effort=effort,
             max_tokens=_int("MODEL_MAX_TOKENS", 16000, 1024, 128000),
             show_thinking=_bool("SHOW_THINKING", True),

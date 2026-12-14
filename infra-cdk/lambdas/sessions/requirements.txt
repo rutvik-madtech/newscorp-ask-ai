@@ -1,0 +1,4 @@
+# Bundled with the function: the Lambda runtime's boto3 can lag behind the
+# AgentCore Memory APIs this function calls (ListMemoryRecords,
+# BatchDeleteMemoryRecords). Powertools comes from the Lambda layer.
+boto3>=1.44.23

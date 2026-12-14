@@ -1,13 +1,34 @@
-stack_name_base: FAST-stack
+stack_name_base: ask-ai # Up to 35 characters; prefixes every resource name
 
 # Optional: Set to automatically create an admin user and email credentials
 # If not provided, you'll need to manually create users via AWS Console
 admin_user_email: # Example: admin@example.com
 
+# The existing Amazon Bedrock Knowledge Base that Ask AI answers from
+# (anthropic-kb-agent pattern). Deployment stops with an error until id is set.
+knowledge_base:
+  id: ""                # Knowledge base ID, 10 letters and digits (Bedrock console > Knowledge Bases)
+  region: ""            # Region of the knowledge base; empty means the stack's region
+  description: ""       # One line on what it holds, e.g. "HR policies and benefits for employees"
+  number_of_results: 6  # Passages per search (1-25)
+  search_type: ""       # HYBRID, SEMANTIC, or empty for the knowledge base default
+
+# Claude in Amazon Bedrock (bedrock-mantle endpoint). Enable access to these models in the
+# Amazon Bedrock console (Model access) in the stack's region before deploying.
+model:
+  id: anthropic.claude-sonnet-5-5
+  # If Claude Sonnet 5.5 declines a request, the agent retries it on this model.
+  # Set to "" to turn the fallback off.
+  refusal_fallback_id: anthropic.claude-sonnet-5
+  effort: medium        # low, medium, high, xhigh, max
+  max_tokens: 16000     # Output limit per model call
+  show_thinking: true   # Stream reasoning summaries to the chat UI
+
 backend:
-  agent_name: FASTAgent # Name for the agent runtime (a-z, A-Z, 0-9, _)
-  pattern: strands-single-agent # See patterns/ for available options
+  agent_name: AskAiAgent # Name for the agent runtime (a-z, A-Z, 0-9, _)
+  pattern: anthropic-kb-agent # See patterns/ for available options
   # Pattern prefix determines the frontend parser:
+  #   anthropic-* → Ask AI parser   (e.g. anthropic-kb-agent)
   #   agui-*      → AG-UI parser      (e.g. agui-strands-agent)
   #   strands-*   → Strands parser    (e.g. strands-single-agent)
   #   langgraph-* → LangGraph parser  (e.g. langgraph-single-agent)
@@ -16,19 +37,26 @@ backend:
   deployment_type: docker # Available deployment types: docker (default), zip (not supported for claude-agent-sdk)
   network_mode: PUBLIC # Available network modes: PUBLIC (default), VPC
 
-  # Long-term memory uses a SemanticMemoryStrategy to extract and store facts across sessions.
+  # Chat history: earlier turns sent back to the model with each question.
+  history_turns: 20
+  # Model calls per question. Each call can search the knowledge base; the last one cannot.
+  max_tool_rounds: 6
+  # Days that chat history and chat list entries are kept (7-365).
+  memory_expiry_days: 30
+
+  # Long-term memory: facts (/facts), preferences (/preferences) and chat summaries
+  # (/summaries), extracted by AgentCore Memory and used to personalise answers.
   # This incurs additional costs: $0.75/1,000 records stored + $0.50/1,000 retrieval calls.
-  # Set to true when you want to try persistent cross-session memory, which is keyed off of the
-  # Cognito userId.
-  use_long_term_memory: false
-  ltm_top_k: 10             # Number of facts to retrieve per turn (default: 10)
+  # Memory is keyed off of the Cognito userId.
+  use_long_term_memory: true
+  ltm_top_k: 5              # Records to retrieve per memory type (default: 10)
   ltm_relevance_score: 0.3  # Minimum similarity threshold for retrieval (default: 0.3)
 
   # MCP server discovery + auto-connect from an AWS Agent Registry.
   # Lightweight: no DynamoDB, no UI, no per-user preferences. When enabled, the
   # agent lists the registry's Approved MCP records at runtime and connects to
   # each public streamable-HTTP server as a live MCP client (their tools become
-  # directly callable). See docs/MCP_REGISTRY_DISCOVERY.md.
+  # directly callable). See docs/MCP_REGISTRY_DISCOVERY.md. Not used by anthropic-kb-agent.
   mcp_registry:
     enabled: false        # Default off. Set true to activate discovery + auto-connect.
     registry_id: ""       # ARN or id of the AWS Agent Registry. Required when enabled.

@@ -51,8 +51,9 @@ def test_settings_defaults(m, monkeypatch):
     assert settings.show_thinking is True
 
 
-def test_settings_empty_fallback_turns_it_off(m, monkeypatch):
-    monkeypatch.setenv("FALLBACK_MODEL_ID", "")
+@pytest.mark.parametrize("value", ["", "none", "Off"])
+def test_settings_fallback_can_be_turned_off(m, monkeypatch, value):
+    monkeypatch.setenv("FALLBACK_MODEL_ID", value)
     assert m["settings"].Settings.from_env().fallback_model_id == ""
 
 
