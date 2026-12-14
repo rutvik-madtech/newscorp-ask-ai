@@ -2,7 +2,7 @@
 
 This guide walks you through deploying the Fullstack AgentCore Solution Template (FAST) to AWS.
 
-> **Note:** This repository deploys with CDK only (`infra-cdk/`); the upstream Terraform option was removed. For the Ask AI knowledge-base agent specifically, start with [KB_AGENT.md](KB_AGENT.md).
+> **Note:** This repository deploys with CDK only (`infra-cdk/`); the upstream Terraform option was removed. For the Ask AI knowledge-base agent, start with [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Prerequisites
 
