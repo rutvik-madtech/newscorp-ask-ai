@@ -9,4 +9,5 @@ export type {
   StreamEvent,
   ChunkParser,
   McpProxyRequest,
+  Source,
 } from "./types"

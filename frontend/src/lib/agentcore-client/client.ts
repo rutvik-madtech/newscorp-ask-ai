@@ -12,6 +12,7 @@ import { parseStrandsChunk } from "./parsers/strands"
 import { parseLanggraphChunk } from "./parsers/langgraph"
 import { parseClaudeAgentSdkChunk } from "./parsers/claude-agent-sdk"
 import { parseAguiChunk } from "./parsers/agui"
+import { parseAnthropicChunk } from "./parsers/anthropic"
 import { readSSEStream } from "./utils/sse"
 
 /** Resolve parser from pattern prefix. Defaults to strands parser. */
@@ -19,12 +20,13 @@ function getParser(pattern: AgentPattern): ChunkParser {
   if (pattern.startsWith("agui-")) return parseAguiChunk
   if (pattern.startsWith("langgraph-")) return parseLanggraphChunk
   if (pattern.startsWith("claude-")) return parseClaudeAgentSdkChunk
+  if (pattern.startsWith("anthropic-")) return parseAnthropicChunk
   if (pattern.startsWith("strands-")) return parseStrandsChunk
   return parseStrandsChunk
 }
 
 // Patterns whose agent handles a cancel request; others would read it as a chat message
-const CANCEL_PATTERNS = ["strands-single-agent", "agui-strands-agent"]
+const CANCEL_PATTERNS = ["strands-single-agent", "agui-strands-agent", "anthropic-kb-agent"]
 
 export class AgentCoreClient {
   private runtimeArn: string

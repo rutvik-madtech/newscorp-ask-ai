@@ -3,7 +3,11 @@
 
 /** Supported agent pattern prefixes — determines the frontend parser */
 export type AgentPattern =
-  `agui-${string}` | `strands-${string}` | `langgraph-${string}` | `claude-${string}`
+  | `agui-${string}`
+  | `strands-${string}`
+  | `langgraph-${string}`
+  | `claude-${string}`
+  | `anthropic-${string}`
 
 /** Configuration for AgentCoreClient */
 export interface AgentCoreConfig {
@@ -27,16 +31,30 @@ export interface McpProxyRequest {
   params?: Record<string, unknown>
 }
 
+/** A knowledge base document cited by an answer (anthropic- patterns). */
+export interface Source {
+  /** Citation number, matching the [n] markers in the answer text */
+  n: number
+  title: string
+  uri?: string
+  snippet?: string
+}
+
 /** Stream event types emitted by parsers */
 export type StreamEvent =
   | { type: "text"; content: string }
+  | { type: "thinking"; content: string }
   | { type: "tool_use_start"; toolUseId: string; name: string }
   | { type: "tool_use_delta"; toolUseId: string; input: string }
   | { type: "tool_stream"; toolUseId: string; data: unknown }
   | { type: "tool_result"; toolUseId: string; result: string }
   | { type: "ui_resource"; toolUseId: string; ui: UiResource }
   | { type: "message"; role: string; content: unknown[] }
-  | { type: "result"; stopReason: string }
+  | { type: "sources"; sources: Source[] }
+  | { type: "fallback"; fromModel?: string; toModel?: string }
+  | { type: "session_title"; sessionId: string; title: string }
+  | { type: "error"; message: string }
+  | { type: "result"; stopReason: string; status?: string }
   | { type: "lifecycle"; event: string }
 
 /** Callback invoked with each stream event */

@@ -30,4 +30,22 @@ describe("Stop: cancel request", () => {
     })
     expect(bodies[1].forwardedProps).toEqual({ action: "cancel", message: "shown" })
   })
+
+  it("sends a cancel to the knowledge base agent", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response())
+    vi.stubGlobal("fetch", fetchMock)
+
+    new AgentCoreClient({
+      runtimeArn: "arn",
+      region: "us-east-1",
+      pattern: "anthropic-kb-agent",
+    }).cancel("s1", "t", "shown")
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      runtimeSessionId: "s1",
+      action: "cancel",
+      message: "shown",
+    })
+  })
 })

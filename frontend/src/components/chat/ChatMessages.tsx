@@ -6,6 +6,8 @@ interface ChatMessagesProps {
   messages: Message[]
   messagesEndRef: RefObject<HTMLDivElement | null>
   sessionId: string
+  /** True while the last message is being streamed */
+  isLoading?: boolean
   onScroll: (el: HTMLDivElement) => void
   onFeedbackSubmit: (
     messageContent: string,
@@ -18,6 +20,7 @@ export function ChatMessages({
   messages,
   messagesEndRef,
   sessionId,
+  isLoading = false,
   onScroll,
   onFeedbackSubmit,
 }: ChatMessagesProps) {
@@ -35,9 +38,12 @@ export function ChatMessages({
       ) : (
         messages.map((message, index) => (
           <ChatMessage
-            key={index}
+            // Keyed by chat too, so per-message state does not carry over to another chat
+            key={`${sessionId}-${index}`}
+            messageKey={`m${index}`}
             message={message}
             sessionId={sessionId}
+            isStreaming={isLoading && index === messages.length - 1 && message.role === "assistant"}
             onFeedbackSubmit={async (feedbackType, comment) => {
               await onFeedbackSubmit(message.content, feedbackType, comment)
             }}
