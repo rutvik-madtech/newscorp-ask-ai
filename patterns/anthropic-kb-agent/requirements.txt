@@ -1,0 +1,9 @@
+# Ask AI knowledge-base agent dependencies
+# Anthropic SDK with the Claude in Amazon Bedrock client (SigV4 signing via botocore)
+anthropic[bedrock]==2.20.0
+bedrock-agentcore==1.26.1
+# RetrieveMemoryRecords namespacePath (summaries across chats) needs a recent botocore
+boto3>=1.44.23
+botocore>=1.44.23
+PyJWT[crypto]==2.15.0
+requests>=2.31.0
